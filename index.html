@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlagDesk - feature-flagged AI support agent</title>
+<script src="https://cdn.jsdelivr.net/npm/flagsmith@9/lib/index.js"></script>
+<style>
+  :root { --bg:#0b0f14; --panel:#131a22; --line:#223040; --fg:#e6edf3; --dim:#8b98a5; --acc:#4f8cff; --ok:#2ea043; --warn:#d29922; --bad:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; align-items:center; gap:12px; padding:14px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  .pill { font-size:12px; padding:3px 10px; border:1px solid var(--line); border-radius:999px; color:var(--dim); }
+  .pill b { color:var(--fg); font-weight:600; }
+  #conn { margin-left:auto; }
+  main { display:grid; grid-template-columns: 1fr 320px; gap:16px; padding:16px 20px; max-width:1100px; margin:0 auto; }
+  @media (max-width:860px){ main{grid-template-columns:1fr;} }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; }
+  #chat { display:flex; flex-direction:column; height:60vh; min-height:380px; }
+  #log { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:80%; padding:10px 14px; border-radius:12px; line-height:1.45; font-size:14px; white-space:pre-wrap; }
+  .msg.user { align-self:flex-end; background:#1f3550; }
+  .msg.bot { align-self:flex-start; background:#182430; border:1px solid var(--line); }
+  .msg.tool { align-self:flex-start; background:#14261a; border:1px solid #1f4429; font-family:ui-monospace,monospace; font-size:13px; }
+  #composer { display:flex; gap:8px; padding:12px; border-top:1px solid var(--line); }
+  #composer input { flex:1; background:#0d141c; border:1px solid var(--line); color:var(--fg); border-radius:8px; padding:10px 12px; font-size:14px; }
+  button { background:var(--acc); border:0; color:#fff; border-radius:8px; padding:10px 16px; font-size:14px; cursor:pointer; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--fg); width:100%; text-align:left; margin-top:8px; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  .side { padding:16px; }
+  .side h2 { font-size:14px; margin:0 0 8px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
+  .flagrow { display:flex; justify-content:space-between; font-size:13px; padding:6px 0; border-bottom:1px dashed var(--line); }
+  .flagrow span:last-child { font-family:ui-monospace,monospace; }
+  .on { color:var(--ok); } .off { color:var(--dim); }
+  #maint { display:none; position:fixed; inset:0; background:rgba(5,8,12,.92); z-index:10; align-items:center; justify-content:center; text-align:center; padding:24px; }
+  #maint .box { max-width:420px; }
+  #maint h2 { color:var(--warn); }
+  #settings { padding:16px; margin-top:16px; }
+  #settings input { width:100%; background:#0d141c; border:1px solid var(--line); color:var(--fg); border-radius:8px; padding:8px 10px; font-size:13px; margin-top:6px; }
+  #settings label { font-size:12px; color:var(--dim); display:block; margin-top:10px; }
+  .hint { font-size:12px; color:var(--dim); margin-top:10px; line-height:1.5; }
+</style>
+</head>
+<body>
+<header>
+  <h1>FlagDesk</h1>
+  <span class="pill">model route: <b id="modelRoute">-</b></span>
+  <span class="pill">variant: <b id="variant">-</b></span>
+  <span class="pill" id="conn">flagsmith: connecting...</span>
+</header>
+
+<main>
+  <div class="card" id="chat">
+    <div id="log"></div>
+    <div id="composer">
+      <input id="inp" placeholder="Ask about an order (try 1001), a refund, or anything else" autocomplete="off">
+      <button id="send">Send</button>
+    </div>
+  </div>
+
+  <div>
+    <div class="card side">
+      <h2>Agent tools (flag-controlled)</h2>
+      <button class="ghost" id="toolOrder">Track order 1001</button>
+      <button class="ghost" id="toolRefund">Request a refund</button>
+      <h2 style="margin-top:18px">Live flags</h2>
+      <div id="flags"></div>
+      <div class="hint">Flip a flag in the Flagsmith dashboard and this panel (and the agent) update within seconds - no redeploy.</div>
+    </div>
+    <div class="card" id="settings">
+      <h2 style="font-size:14px;margin:0 0 4px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em">Optional: live LLM mode</h2>
+      <div class="hint">Paste any OpenAI-compatible API key to route answers through a real model (stored only in your browser). Leave blank to use the built-in scripted agent.</div>
+      <label>Base URL<input id="cfgBase" placeholder="https://api.example.com/v1"></label>
+      <label>API key<input id="cfgKey" type="password" placeholder="sk-..."></label>
+      <button class="ghost" id="cfgSave" style="text-align:center">Save settings</button>
+    </div>
+  </div>
+</main>
+
+<div id="maint"><div class="box">
+  <h2>Scheduled maintenance</h2>
+  <p>FlagDesk is temporarily paused by the operations team.<br>This screen is controlled by the <code>maintenance_mode</code> feature flag.</p>
+</div></div>
+
+<script>
+const ENV = "4vEbkA4rWYYMc5YDCYwcho"; // Flagsmith client-side environment key (safe for browsers)
+const $ = id => document.getElementById(id);
+const log = (text, cls) => { const d=document.createElement("div"); d.className="msg "+cls; d.textContent=text; $("log").appendChild(d); $("log").scrollTop=1e9; };
+
+const ORDERS = {
+  "1001": { id:"1001", item:"Nordic mechanical keyboard", status:"In transit", eta:"Dec 2", carrier:"BlueDart" },
+  "1002": { id:"1002", item:"USB-C docking station", status:"Delivered", eta:"delivered Nov 24", carrier:"Delhivery" },
+  "1003": { id:"1003", item:"Laptop stand", status:"Label created", eta:"Dec 5", carrier:"BlueDart" }
+};
+
+let FLAGS = {};
+function flagsmithState() {
+  FLAGS = {
+    maintenance_mode: flagsmith.hasFeature("maintenance_mode") && flagsmith.getValue("maintenance_mode") !== false ? flagsmith.hasFeature("maintenance_mode") : false,
+    tool_order_lookup: flagsmith.hasFeature("tool_order_lookup"),
+    tool_refund: flagsmith.hasFeature("tool_refund"),
+    new_greeting: flagsmith.hasFeature("new_greeting"),
+    model_route: flagsmith.getValue("model_route") || "(not set)"
+  };
+  // hasFeature reflects enabled state; getValue for booleans mirrors it
+  FLAGS.maintenance_mode = flagsmith.hasFeature("maintenance_mode");
+  renderFlags(); applyFlags();
+}
+function renderFlags() {
+  $("flags").innerHTML = Object.entries(FLAGS).map(([k,v]) =>
+    `<div class="flagrow"><span>${k}</span><span class="${(v===true)?'on':(v===false?'off':'')}">${v}</span></div>`).join("");
+  $("modelRoute").textContent = FLAGS.model_route;
+  $("variant").textContent = FLAGS.new_greeting ? "greeting B" : "greeting A";
+}
+function applyFlags() {
+  $("maint").style.display = FLAGS.maintenance_mode ? "flex" : "none";
+  $("toolOrder").style.display = FLAGS.tool_order_lookup ? "" : "none";
+  $("toolRefund").style.display = FLAGS.tool_refund ? "" : "none";
+  $("inp").disabled = $("send").disabled = !!FLAGS.maintenance_mode;
+}
+
+const GREET_A = "Hi! I'm the FlagDesk support agent. Ask me about an order (try 1001, 1002 or 1003) or anything else.";
+const GREET_B = "Namaste! FlagDesk agent here, running the experimental greeting. How can I help with your order today?";
+let greeted = false;
+
+const cfg = { base: localStorage.getItem("fd_base")||"", key: localStorage.getItem("fd_key")||"" };
+$("cfgBase").value = cfg.base; $("cfgKey").value = cfg.key;
+$("cfgSave").onclick = () => { cfg.base=$("cfgBase").value.trim(); cfg.key=$("cfgKey").value.trim();
+  localStorage.setItem("fd_base",cfg.base); localStorage.setItem("fd_key",cfg.key);
+  log("Settings saved. Model route flag: "+FLAGS.model_route, "tool"); };
+
+function scriptedReply(q) {
+  const m = q.match(/\b(10\d\d)\b/);
+  if (/refund/i.test(q)) {
+    if (!FLAGS.tool_refund) return "Refunds are currently disabled by the operations team (the tool_refund flag is off). I can still help with order status.";
+    return "I can start a refund request. Please share the order ID (for example 1002) and the reason. Refunds are reviewed within 3 business days.";
+  }
+  if (m) {
+    if (!FLAGS.tool_order_lookup) return "Order lookup is currently turned off (the tool_order_lookup flag is off). Please try again later.";
+    const o = ORDERS[m[1]];
+    if (!o) return "I could not find order "+m[1]+". Try 1001, 1002 or 1003.";
+    return `Order ${o.id}: ${o.item}\nStatus: ${o.status}\nETA: ${o.eta}\nCarrier: ${o.carrier}`;
+  }
+  if (/refund/i.test(q) === false && /order|track|status|delivery|package/i.test(q)) {
+    if (!FLAGS.tool_order_lookup) return "Order tools are currently disabled (tool_order_lookup flag is off).";
+    return "Sure - share the order ID and I will look it up. Demo orders: 1001, 1002, 1003.";
+  }
+  return "I'm a demo support agent. I can track orders (try \"where is order 1001?\")" + (FLAGS.tool_refund ? ", start refunds" : "") + ". Tools available to me are controlled live by feature flags.";
+}
+
+async function llmReply(q) {
+  const tools = [];
+  if (FLAGS.tool_order_lookup) tools.push("order_lookup(order_id) -> status, eta, carrier for orders 1001-1003");
+  if (FLAGS.tool_refund) tools.push("refund_request(order_id, reason)");
+  const sys = `You are FlagDesk, a concise customer support agent. Available tools right now (gated by feature flags): ${tools.join("; ")||"none"}. If a tool is not listed, it is disabled - say so honestly. Model route selected by feature flag: ${FLAGS.model_route}.`;
+  const res = await fetch(cfg.base.replace(/\/$/,"")+"/chat/completions", {
+    method:"POST", headers:{ "Content-Type":"application/json", "Authorization":"Bearer "+cfg.key },
+    body: JSON.stringify({ model: FLAGS.model_route, messages:[{role:"system",content:sys},{role:"user",content:q}], max_tokens: 300 })
+  });
+  if (!res.ok) throw new Error("LLM "+res.status);
+  const j = await res.json();
+  return j.choices[0].message.content.trim();
+}
+
+async function ask(q) {
+  log(q, "user");
+  try {
+    if (cfg.base && cfg.key) {
+      log("(live LLM mode, route: "+FLAGS.model_route+")", "tool");
+      log(await llmReply(q), "bot");
+    } else {
+      log(scriptedReply(q), "bot");
+    }
+  } catch (e) { log("LLM call failed ("+e.message+"), falling back to the scripted agent:", "tool"); log(scriptedReply(q), "bot"); }
+}
+
+$("send").onclick = () => { const v=$("inp").value.trim(); if(v){ $("inp").value=""; ask(v); } };
+$("inp").addEventListener("keydown", e => { if(e.key==="Enter") $("send").click(); });
+$("toolOrder").onclick = () => ask("Where is order 1001?");
+$("toolRefund").onclick = () => ask("I would like a refund");
+
+flagsmith.init({
+  environmentID: ENV,
+  enableAnalytics: true,
+  onChange: (oldFlags, params) => {
+    const wasOff = !FLAGS.maintenance_mode;
+    flagsmithState();
+    $("conn").innerHTML = "flagsmith: <b class='on'>live</b>";
+    if (greeted && oldFlags) log("(flags updated live from Flagsmith)", "tool");
+    if (!greeted) { greeted = true; log(FLAGS.new_greeting ? GREET_B : GREET_A, "bot"); }
+    else if ((oldFlags.new_greeting||{}).enabled !== FLAGS.new_greeting) log(FLAGS.new_greeting ? GREET_B : GREET_A, "bot");
+  },
+  onError: () => { $("conn").innerHTML = "flagsmith: <b class='off'>offline - using defaults</b>"; if(!greeted){ greeted=true; log(GREET_A,"bot"); } }
+}).then(() => flagsmith.startListening(3000));
+</script>
+</body>
+</html>
