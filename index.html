@@ -184,10 +184,10 @@ flagsmith.init({
   environmentID: ENV,
   enableAnalytics: true,
   onChange: (oldFlags, params) => {
-    const wasOff = !FLAGS.maintenance_mode;
+    const prev = JSON.stringify(FLAGS);
     flagsmithState();
     $("conn").innerHTML = "flagsmith: <b class='on'>live</b>";
-    if (greeted && oldFlags) log("(flags updated live from Flagsmith)", "tool");
+    if (greeted && oldFlags && prev !== JSON.stringify(FLAGS)) log("(flags updated live from Flagsmith)", "tool");
     if (!greeted) { greeted = true; log(FLAGS.new_greeting ? GREET_B : GREET_A, "bot"); }
     else if ((oldFlags.new_greeting||{}).enabled !== FLAGS.new_greeting) log(FLAGS.new_greeting ? GREET_B : GREET_A, "bot");
   },
